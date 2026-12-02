@@ -4,8 +4,8 @@ export type Step = { task: string; prompt: string; model: 'Haiku' | 'Sonnet' | '
 /** 次にやることの1件: Claude への指示ではなく、人がとる行動（Issue を作る、レビューを頼む など） */
 export type Action = { action: string; why: string }
 
-/** 毎回の返事のあとに書き直す、軽い見取り図 */
-export type Focus = { topic: string; actions: Action[]; updatedAt: number }
+/** 毎回の返事のあとに書き直す、軽い見取り図。summary はこれまでの流れの要約 */
+export type Focus = { topic: string; summary: string; actions: Action[]; updatedAt: number }
 
 /** これまでの流れの1コマ。done: 済んだこと、decision: 決めたこと、now: いまやっていること */
 export type Milestone = { label: string; detail: string; kind: 'done' | 'decision' | 'now' }

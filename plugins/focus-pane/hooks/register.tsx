@@ -8,7 +8,7 @@ const TITLE = '本題'
 const STORE_KEY = 'todos'
 
 // 保存する形を変えたら tag を変える。古い値は読み捨てられる。
-const focus = atom({ plugin: 'focus-pane', key: 'focus' } as const, null as Focus | null, { shape: 'focus-4' })
+const focus = atom({ plugin: 'focus-pane', key: 'focus' } as const, null as Focus | null, { shape: 'focus-5' })
 const history = atom({ plugin: 'focus-pane', key: 'history' } as const, null as History | null, { shape: 'history-1' })
 const prompts = atom({ plugin: 'focus-pane', key: 'prompts' } as const, null as Prompts | null, { shape: 'prompts-1' })
 const busy = atom(
@@ -92,6 +92,7 @@ const FOCUS_SCHEMA = {
   type: 'object',
   properties: {
     topic: { type: 'string' },
+    summary: { type: 'string' },
     actions: {
       type: 'array',
       items: {
@@ -102,13 +103,14 @@ const FOCUS_SCHEMA = {
       },
     },
   },
-  required: ['topic', 'actions'],
+  required: ['topic', 'summary', 'actions'],
   additionalProperties: false,
 } as const
 
 const FOCUS_SYSTEM = `あなたは開発セッションの進行役です。会話の抜粋を読み、次の JSON だけを返してください。
-{"topic": string, "actions": [{"action": string, "why": string}]}
+{"topic": string, "summary": string, "actions": [{"action": string, "why": string}]}
 - topic: このセッションでユーザーが最初から一貫して達成したいこと（本題）を、日本語40字以内で。脇道の話題に引きずられないこと。
+- summary: これまでの流れの要約を日本語120字以内の文章で。何を作り、何を決め、いまどこにいるか。
 - actions: 会話を踏まえて、ユーザー自身が次にとるべき行動を最大${MAX_ITEMS}件。Claude への指示文ではなく、GitHub の Issue を作る、PR のレビューを頼む、チームに共有する、動作を自分の手で確かめる、といった行動。action は日本語30字以内、why はその理由を日本語30字以内。`
 
 async function refreshFocus($: EngineInterface) {
@@ -116,13 +118,14 @@ async function refreshFocus($: EngineInterface) {
     const text = await excerpt($, 20, 12000)
     if (text === undefined) return
     const prev = await read($, focus)
-    const parsed = await ask($, FOCUS_SYSTEM, FOCUS_SCHEMA, [prev ? `前回の本題: ${prev.topic}` : '', text].join('\n\n'), 512)
+    const parsed = await ask($, FOCUS_SYSTEM, FOCUS_SCHEMA, [prev ? `前回の本題: ${prev.topic}` : '', text].join('\n\n'), 768)
     if (parsed === undefined || !isStr(parsed.topic)) return
     const actions = arr(parsed.actions)
       .filter(a => isStr(a?.action) && isStr(a.why))
       .slice(0, MAX_ITEMS) as Action[]
     const at = Date.now()
-    await update($, focus, () => ({ topic: parsed.topic as string, actions, updatedAt: at }))
+    const summary = isStr(parsed.summary) ? parsed.summary : ''
+    await update($, focus, () => ({ topic: parsed.topic as string, summary, actions, updatedAt: at }))
   })
 }
 
@@ -486,44 +489,37 @@ export const register: Register = on => {
           </Box>
         </Box>
 
-        {/* 次にやること: 人がとる行動 */}
-        {f !== null && f.actions.length > 0 && (
-          <Box flexDirection="column" gap={1}>
-            {heading('h-actions', '次にやること')}
-            {f.actions.map((a, i) => (
-              <Box key={`act-${i}`} flexDirection="row" gap={1}>
-                <Text color={DA.key} weight="bold" tabular>
-                  {i + 1}.
-                </Text>
-                <Box flexDirection="column" flexShrink={1}>
-                  <Text weight="semibold">{a.action}</Text>
-                  <Text size="footnote" color="subtle">
-                    {a.why}
-                  </Text>
-                </Box>
-              </Box>
-            ))}
-          </Box>
-        )}
-
-        {/* これまでの流れ: ボタンで書く。図はアーティファクトに */}
+        {/* これまでの流れ: 要約は毎回。詳しい文章と図解はボタンで */}
         <Box flexDirection="column" gap={1}>
           {heading(
             'h-history',
             'これまでの流れ',
             <Button
               key="history-run"
-              label={runLabel(b.history, hist !== null, '書く')}
+              label={runLabel(b.history, hist !== null, '詳しく書く')}
               variant="secondary"
               onPress={() => void writeHistory($)}
             />,
           )}
+          {f !== null && f.summary !== '' ? (
+            <Text>{f.summary}</Text>
+          ) : (
+            <Text size="footnote" color="subtle">
+              Claude が返事をすると、ここに流れの要約が出ます。
+            </Text>
+          )}
           {hist === null ? (
             <Text size="footnote" color="subtle">
-              「書く」を押すと、これまでの流れを文章にまとめ、図解をアーティファクトとして公開してリンクをここに載せます。
+              「詳しく書く」を押すと、くわしい経緯を文章にまとめ、図解をアーティファクトとして公開してリンクをここに載せます。
             </Text>
           ) : (
-            <Box flexDirection="column" gap={1}>
+            <Box flexDirection="column" gap={1} borderStyle="round" borderColor={DA.border} paddingX={2} paddingY={1}>
+              <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap={1}>
+                <Text weight="semibold">くわしく</Text>
+                <Text size="footnote" color="subtle">
+                  {fmtTime(hist.updatedAt)} 時点
+                </Text>
+              </Box>
               {hist.artifactUrl !== undefined ? (
                 <Link key="history-link" href={hist.artifactUrl} label="図解を開く（アーティファクト）" />
               ) : (
@@ -544,12 +540,29 @@ export const register: Register = on => {
               {hist.paragraphs.map((p, i) => (
                 <Text key={`para-${i}`}>{p}</Text>
               ))}
-              <Text size="footnote" color="subtle">
-                {fmtTime(hist.updatedAt)} 時点
-              </Text>
             </Box>
           )}
         </Box>
+
+        {/* 次にやること: 人がとる行動 */}
+        {f !== null && f.actions.length > 0 && (
+          <Box flexDirection="column" gap={1}>
+            {heading('h-actions', '次にやること')}
+            {f.actions.map((a, i) => (
+              <Box key={`act-${i}`} flexDirection="row" gap={1}>
+                <Text color={DA.key} weight="bold" tabular>
+                  {i + 1}.
+                </Text>
+                <Box flexDirection="column" flexShrink={1}>
+                  <Text weight="semibold">{a.action}</Text>
+                  <Text size="footnote" color="subtle">
+                    {a.why}
+                  </Text>
+                </Box>
+              </Box>
+            ))}
+          </Box>
+        )}
 
         {/* 次のやり取り候補: ボタンで出す */}
         <Box flexDirection="column" gap={1}>

@@ -21,7 +21,8 @@ test('空のパネルが、どの画面でも描ける', async $ => {
   for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
     expect(await has(ui, /Claude が最初に返事をすると/)).toBe(true)
-    expect(await has(ui, /「書く」を押すと/)).toBe(true)
+    expect(await has(ui, /ここに流れの要約が出ます/)).toBe(true)
+    expect(await has(ui, /「詳しく書く」を押すと/)).toBe(true)
     expect(await has(ui, /「出す」を押すと/)).toBe(true)
     for (const key of ['history-run', 'prompts-run', 'todo-input']) expect((await ui.find({ key })) !== undefined).toBe(true)
     await ui.unmount()
@@ -36,8 +37,8 @@ test('本題・次にやること・流れ・候補が出る', async ($, on) => 
     'state.get',
     seeded({
       focus: {
-        shape: 'focus-4',
-        value: { topic: 'mod を作る', actions: [{ action: 'GitHub に Issue を立てる', why: '残りを忘れないため' }], updatedAt: 1 },
+        shape: 'focus-5',
+        value: { topic: 'mod を作る', summary: '使用量表示を簡単にし、いまは右パネルを整えている。', actions: [{ action: 'GitHub に Issue を立てる', why: '残りを忘れないため' }], updatedAt: 1 },
       },
       history: {
         shape: 'history-1',
@@ -58,7 +59,7 @@ test('本題・次にやること・流れ・候補が出る', async ($, on) => 
   )
   for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
-    for (const words of [/mod を作る/, /GitHub に Issue を立てる/, /usage-line を簡単にした。/, /ToDo をファイルに保存/, /右パネルを分けている/, /tsc で型チェック/]) {
+    for (const words of [/mod を作る/, /右パネルを整えている/, /GitHub に Issue を立てる/, /usage-line を簡単にした。/, /ToDo をファイルに保存/, /右パネルを分けている/, /tsc で型チェック/]) {
       expect(await has(ui, words)).toBe(true)
     }
     expect((await ui.find({ key: 'copy-0' })) !== undefined).toBe(true)
@@ -67,7 +68,25 @@ test('本題・次にやること・流れ・候補が出る', async ($, on) => 
   }
 })
 
-test('「書く」で流れを書き、アーティファクトのリンクを載せる', async ($, on) => {
+test('「更新」で本題・流れの要約・次にやることを書く', async ($, on) => {
+  on('session.messages', () => ({ value: [{ role: 'user', text: 'mod を直して' }] }))
+  on('model.complete', () => ({
+    value: {
+      isAnswered: true,
+      text: JSON.stringify({
+        topic: 'mod を直す',
+        summary: 'usage-line を簡単にし、いまは右パネルを直している。',
+        actions: [{ action: 'PR を出す', why: 'レビューを受けるため' }],
+      }),
+    },
+  }))
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'refresh' })
+  for (const words of [/mod を直す/, /いまは右パネルを直している/, /PR を出す/]) expect(await has(ui, words)).toBe(true)
+  await ui.unmount()
+})
+
+test('「詳しく書く」で詳しい流れを書き、アーティファクトのリンクを載せる', async ($, on) => {
   const written = new Map<string, string>()
   const published: Record<string, unknown>[] = []
   on('session.messages', () => ({ value: [{ role: 'user', text: 'mod を直して' }, { role: 'assistant', text: '直しました' }] }))
