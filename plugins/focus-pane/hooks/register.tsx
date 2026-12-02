@@ -1,23 +1,27 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register, RenderInput, SessionRateLimit } from 'claude-code'
+import type { EngineInterface, Register, RenderChildren, RenderInput } from 'claude-code'
 
-import type { Focus, Gauge, Step, Countdown, TimerDraft } from '../types'
+import type { Focus, Step, Todo } from '../types'
 
 const PANE = 'focus'
 const TITLE = '本題'
+const STORE_KEY = 'todos'
 
 // 保存する形を変えたら tag を変える。古い値は読み捨てられる。
 const focus = atom({ plugin: 'focus-pane', key: 'focus' } as const, null as Focus | null, { shape: 'focus-1' })
 const isThinking = atom({ plugin: 'focus-pane', key: 'isThinking' } as const, false)
-const gauges = atom({ plugin: 'focus-pane', key: 'gauges' } as const, [] as Gauge[], { shape: 'gauges-1' })
-const timer = atom({ plugin: 'focus-pane', key: 'timer' } as const, null as Countdown | null, { shape: 'timer-1' })
-const draft = atom({ plugin: 'focus-pane', key: 'draft' } as const, { label: '', minutes: '25' } as TimerDraft, {
-  shape: 'draft-1',
-})
-const now = atom({ plugin: 'focus-pane', key: 'now' } as const, 0)
+const todos = atom({ plugin: 'focus-pane', key: 'todos' } as const, [] as Todo[], { shape: 'todos-1' })
+const todoDraft = atom({ plugin: 'focus-pane', key: 'todoDraft' } as const, '')
 
-const GAUGE_LABELS: Record<string, string> = { five_hour: '5時間', seven_day: '週' }
-const MODEL_COLORS: Record<Step['model'], string> = { Haiku: 'green', Sonnet: 'blue', Opus: 'magenta' }
+// デジタル庁デザインシステムの色（ライト・ダークどちらの背景でも読める段を選ぶ）
+const DA = {
+  key: '#3460FB', // Blue-600: アクセント
+  border: '#949497', // Solid Gray-420: 区切り線
+  haiku: '#259D63', // Green-600
+  sonnet: '#3460FB', // Blue-600
+  opus: '#8843E1', // Purple-600
+}
+const MODEL_COLORS: Record<Step['model'], string> = { Haiku: DA.haiku, Sonnet: DA.sonnet, Opus: DA.opus }
 
 const FOCUS_SCHEMA = {
   type: 'object',
@@ -50,75 +54,7 @@ const FOCUS_SYSTEM = `あなたは開発セッションの進行役です。会�
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s)
 
-function fmtRemaining(ms: number) {
-  const s = Math.max(0, Math.ceil(ms / 1000))
-  const h = Math.floor(s / 3600)
-  const m = Math.floor((s % 3600) / 60)
-  const sec = s % 60
-  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}` : `${m}:${String(sec).padStart(2, '0')}`
-}
-
-function fmtReset(iso?: string) {
-  if (iso === undefined) return undefined
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return undefined
-  return `${d.getMonth() + 1}/${d.getDate()} ${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')} リセット`
-}
-
-/** 円形リングの SVG。残りが減るほど弧が短くなる */
-function ring(fraction: number, center: string) {
-  const r = 42
-  const c = 2 * Math.PI * r
-  const left = Math.max(0, Math.min(1, fraction))
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="110" height="110">
-  <circle cx="50" cy="50" r="${r}" fill="none" stroke="#8884" stroke-width="8"/>
-  <circle cx="50" cy="50" r="${r}" fill="none" stroke="#d97757" stroke-width="8" stroke-linecap="round"
-    stroke-dasharray="${(c * left).toFixed(2)} ${c.toFixed(2)}" transform="rotate(-90 50 50)"/>
-  <text x="50" y="56" text-anchor="middle" font-family="system-ui, sans-serif" font-size="18" fill="#888">${center}</text>
-</svg>`
-}
-
-function storeGauges($: EngineInterface, limits: SessionRateLimit[]) {
-  return update($, gauges, () =>
-    limits
-      .filter(l => l.kind in GAUGE_LABELS)
-      .map(l => ({ kind: l.kind, percentUsed: l.percentUsed, resetsAt: l.resetsAt })),
-  )
-}
-
-// モジュールの変数は reload でリセットされる。タイマーの残り時間は $.state に残る。
-let tick: { cancel: () => void } | undefined
 let isAsking = false
-
-/** 動いているタイマーがあれば、毎秒 now を進めて描き直す */
-async function startTicking($: EngineInterface) {
-  tick?.cancel()
-  tick = undefined
-  const running = await read($, timer)
-  if (running === null) return
-  await update($, now, () => Date.now())
-  tick = $.clock.every(1000, () => {
-    void (async () => {
-      const t = await read($, timer)
-      const at = await $.clock.now()
-      if (t === null) {
-        tick?.cancel()
-        tick = undefined
-        return
-      }
-      if (at >= t.endsAt) {
-        tick?.cancel()
-        tick = undefined
-        await update($, timer, () => null)
-        const label = t.label === '' ? 'タイマー' : t.label
-        $.ui.toast(`${label} の時間です`, { timeoutMs: 15000 })
-        void $.ui.notify(`${label} の時間です`, { title: 'タイマー' })
-        return
-      }
-      await update($, now, () => at)
-    })()
-  })
-}
 
 /** 会話の最近の流れから、本題と次にやることを AI に書いてもらう */
 async function refreshFocus($: EngineInterface) {
@@ -168,32 +104,45 @@ async function refreshFocus($: EngineInterface) {
   }
 }
 
-async function startTimer($: EngineInterface) {
-  const d = await read($, draft)
-  const minutes = Number(d.minutes.replace(/[^\d.]/g, ''))
-  if (!Number.isFinite(minutes) || minutes <= 0) {
-    $.ui.toast('分数を数字で入れてください')
-    return
-  }
-  const totalMs = Math.round(minutes * 60_000)
-  const at = await $.clock.now()
-  await update($, timer, () => ({ label: d.label.trim(), endsAt: at + totalMs, totalMs }))
-  await startTicking($)
+// ---- ToDo: モデルは呼ばない。$.store にも書くので、次のセッションにも残る ----
+
+function isTodoList(v: unknown): v is Todo[] {
+  return Array.isArray(v) && v.every(t => typeof t?.id === 'string' && typeof t?.text === 'string')
 }
 
-async function stopTimer($: EngineInterface) {
-  tick?.cancel()
-  tick = undefined
-  await update($, timer, () => null)
+async function loadTodos($: EngineInterface) {
+  try {
+    const saved = await $.store.get(STORE_KEY)
+    if (isTodoList(saved)) await update($, todos, () => saved)
+  } catch {
+    // 読めなければ空のまま始める
+  }
+}
+
+async function changeTodos($: EngineInterface, fn: (prev: Todo[]) => Todo[]) {
+  await update($, todos, fn)
+  try {
+    await $.store.set(STORE_KEY, await read($, todos))
+  } catch {
+    // 保存できなくても、このセッションの表示は変わっている
+  }
+}
+
+async function addTodo($: EngineInterface, raw: string) {
+  const text = raw.trim()
+  if (text === '') return
+  const at = Date.now()
+  const id = `${at.toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+  await changeTodos($, prev => [...prev, { id, text, isDone: false, createdAt: at }])
+  await update($, todoDraft, () => '')
 }
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const result = await next(e)
     await $.command.register({ name: 'topic', description: '本題パネルを開く（引数 refresh で本題を書き直す）' })
+    await loadTodos($)
     void $.ui.open({ id: PANE, title: TITLE })
-    await storeGauges($, (await $.session.usage()).rateLimits)
-    await startTicking($)
     return result
   })
 
@@ -206,11 +155,6 @@ export const register: Register = on => {
     return { text: '本題パネルを開きました。' }
   })
 
-  on('session.measure', async ($, e, next) => {
-    if (e.changed.includes('rateLimits')) await storeGauges($, e.rateLimits)
-    return next(e)
-  })
-
   on('turn.complete', async ($, e, next) => {
     const result = await next(e)
     // サブエージェントのターンは見ない。メインの会話が返事をしたときだけ書き直す
@@ -219,109 +163,128 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e: RenderInput) => {
-    const ui = $.ui.resolve(e)
-    const { Box, Text, Button, Input, Progress } = ui
-    const Svg = 'Svg' in ui ? ui.Svg : undefined
+    const { Box, Text, Button, Input } = $.ui.resolve(e)
 
     const f = await read($, focus)
     const thinking = await read($, isThinking)
-    const g = await read($, gauges)
-    const t = await read($, timer)
-    const d = await read($, draft)
-    const at = t === null ? 0 : await read($, now)
+    const list = await read($, todos)
+    const draftText = await read($, todoDraft)
 
-    const remaining = t === null ? 0 : t.endsAt - at
-    const fraction = t === null ? 0 : remaining / t.totalMs
+    const doneCount = list.filter(t => t.isDone).length
+    const ordered = [...list.filter(t => !t.isDone), ...list.filter(t => t.isDone)]
+
+    /** 見出し: 左に青い縦線、右に操作 */
+    const heading = (key: string, text: string, side?: RenderChildren) => (
+      <Box key={key} flexDirection="row" justifyContent="space-between" alignItems="center">
+        <Box flexDirection="row" gap={1} alignItems="center">
+          <Text color={DA.key} bold>
+            ▍
+          </Text>
+          <Text size="heading" weight="bold">
+            {text}
+          </Text>
+        </Box>
+        {side}
+      </Box>
+    )
 
     return (
-      <Box flexDirection="column" gap={1}>
-        <Box flexDirection="column">
-          <Box flexDirection="row" justifyContent="space-between">
-            <Text bold>本題</Text>
-            <Button key="refresh" label={thinking ? '更新中…' : '更新'} dimColor onPress={() => void refreshFocus($)} />
-          </Box>
-          {f === null ? (
-            <Text dimColor>{thinking ? '会話を読んでいます…' : 'Claude が最初に返事をすると、ここに本題が出ます。'}</Text>
-          ) : (
-            <Text>{f.topic}</Text>
+      <Box flexDirection="column" gap={2} paddingX={1} paddingY={1}>
+        {/* 本題 */}
+        <Box flexDirection="column" gap={1}>
+          {heading(
+            'h-topic',
+            '本題',
+            <Button key="refresh" label={thinking ? '更新中…' : '更新'} dimColor onPress={() => void refreshFocus($)} />,
           )}
+          <Box borderStyle="round" borderColor={DA.border} paddingX={2} paddingY={1}>
+            {f === null ? (
+              <Text color="subtle">{thinking ? '会話を読んでいます…' : 'Claude が最初に返事をすると、ここに本題が出ます。'}</Text>
+            ) : (
+              <Text weight="medium">{f.topic}</Text>
+            )}
+          </Box>
         </Box>
 
+        {/* 次にやること */}
         {f !== null && f.steps.length > 0 && (
-          <Box flexDirection="column">
-            <Text bold>次にやること</Text>
+          <Box flexDirection="column" gap={1}>
+            {heading('h-steps', '次にやること')}
             {f.steps.map((s, i) => (
-              <Box flexDirection="column">
-                <Text>
-                  {i + 1}. {s.task}
+              <Box key={`step-${i}`} flexDirection="row" gap={1}>
+                <Text color="subtle" tabular>
+                  {String(i + 1).padStart(2, ' ')}.
                 </Text>
-                <Text dimColor>
-                  {'   '}
-                  <Text color={MODEL_COLORS[s.model]}>{s.model}</Text> {s.why}
-                </Text>
+                <Box flexDirection="column" flexShrink={1}>
+                  <Text>{s.task}</Text>
+                  <Text size="footnote" color="subtle">
+                    <Text color={MODEL_COLORS[s.model]} weight="semibold">
+                      {s.model}
+                    </Text>
+                    {'  '}
+                    {s.why}
+                  </Text>
+                </Box>
               </Box>
             ))}
           </Box>
         )}
 
-        <Box flexDirection="column">
-          <Text bold>タイマー</Text>
-          {t !== null ? (
-            <Box flexDirection="column">
-              {Svg !== undefined ? (
-                <Box flexDirection="row" alignItems="center" gap={1}>
-                  <Svg source={ring(fraction, fmtRemaining(remaining))} alt={`${t.label} 残り ${fmtRemaining(remaining)}`} width={110} height={110} />
-                  <Text>{t.label === '' ? 'タイマー' : t.label}</Text>
-                </Box>
-              ) : (
-                <Text>
-                  {t.label === '' ? 'タイマー' : t.label} あと {fmtRemaining(remaining)}
-                </Text>
-              )}
-              <Button key="timer-stop" label="止める" onPress={() => void stopTimer($)} />
-            </Box>
+        {/* ToDo */}
+        <Box flexDirection="column" gap={1}>
+          {heading(
+            'h-todo',
+            'ToDo',
+            list.length > 0 ? (
+              <Text size="footnote" color="subtle" tabular>
+                完了 {doneCount} / {list.length}
+              </Text>
+            ) : undefined,
+          )}
+          <Input
+            key="todo-input"
+            label="やることを追加"
+            placeholder="例: README を更新する"
+            value={draftText}
+            submitLabel="追加"
+            onInput={v => void update($, todoDraft, () => v)}
+            onSubmit={v => void addTodo($, v)}
+          />
+          {list.length === 0 ? (
+            <Text size="footnote" color="subtle">
+              まだありません。上の欄に入力して Enter で追加します。
+            </Text>
           ) : (
             <Box flexDirection="column">
-              <Input
-                key="timer-label"
-                label="ラベル"
-                placeholder="洗濯"
-                value={d.label}
-                submitLabel="開始"
-                onInput={v => void update($, draft, prev => ({ ...prev, label: v }))}
-                onSubmit={v => void update($, draft, prev => ({ ...prev, label: v })).then(() => startTimer($))}
-              />
-              <Input
-                key="timer-minutes"
-                label="分"
-                placeholder="25"
-                value={d.minutes}
-                submitLabel="開始"
-                onInput={v => void update($, draft, prev => ({ ...prev, minutes: v }))}
-                onSubmit={v => void update($, draft, prev => ({ ...prev, minutes: v })).then(() => startTimer($))}
-              />
-              <Button key="timer-start" label="開始" variant="primary" onPress={() => void startTimer($)} />
+              {ordered.map(t => (
+                <Box key={`row-${t.id}`} flexDirection="row" justifyContent="space-between" alignItems="center" gap={1}>
+                  <Button
+                    key={`todo-${t.id}`}
+                    plain
+                    label={`${t.isDone ? '☑' : '☐'} ${t.text}`}
+                    dimColor={t.isDone}
+                    onPress={() =>
+                      void changeTodos($, prev => prev.map(x => (x.id === t.id ? { ...x, isDone: !x.isDone } : x)))
+                    }
+                  />
+                  <Button
+                    key={`del-${t.id}`}
+                    plain
+                    dimColor
+                    label="削除"
+                    onPress={() => void changeTodos($, prev => prev.filter(x => x.id !== t.id))}
+                  />
+                </Box>
+              ))}
             </Box>
           )}
-        </Box>
-
-        <Box flexDirection="column">
-          <Text bold>使用量</Text>
-          {g.length === 0 ? (
-            <Text dimColor>最初の返事のあとに出ます。</Text>
-          ) : (
-            g.map(one => (
-              <Box flexDirection="column">
-                <Progress
-                  label={GAUGE_LABELS[one.kind] ?? one.kind}
-                  value={one.percentUsed}
-                  max={100}
-                  valueText={`${Math.round(one.percentUsed)}%`}
-                  color={one.percentUsed >= 90 ? 'red' : one.percentUsed >= 70 ? 'yellow' : undefined}
-                />
-                {fmtReset(one.resetsAt) !== undefined && <Text dimColor>{fmtReset(one.resetsAt)}</Text>}
-              </Box>
-            ))
+          {doneCount > 0 && (
+            <Button
+              key="todo-clear"
+              label="完了したものを片付ける"
+              variant="secondary"
+              onPress={() => void changeTodos($, prev => prev.filter(x => !x.isDone))}
+            />
           )}
         </Box>
       </Box>

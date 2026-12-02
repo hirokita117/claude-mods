@@ -1,60 +1,44 @@
-import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, SessionRateLimit } from 'claude-code'
 
-import type { Baseline } from '../types'
-
-// 保存する形を変えたら tag を変える。古い値は読み捨てられる。
-const baselines = atom(
-  { plugin: 'usage-line', key: 'baselines' } as const,
-  {} as Record<string, Baseline>,
-  { shape: 'baselines-1' },
-)
-const roundTrips = atom({ plugin: 'usage-line', key: 'roundTrips' } as const, 0)
-
-const LABELS: Record<string, string> = { five_hour: '5時間', seven_day: '週' }
-const ORDER = ['five_hour', 'seven_day']
+// 表示する枠と並び順。ここにない枠（今後 Fable などの枠が届いたとき）は後ろに足す
+const LABELS: Record<string, string> = {
+  five_hour: '5時間',
+  seven_day: '週',
+  seven_day_overage_included: 'Fable',
+  seven_day_opus: 'Opus',
+  seven_day_sonnet: 'Sonnet',
+}
+const ORDER = Object.keys(LABELS)
+const HIDDEN = new Set(['spend_limit'])
 
 const pct = (n: number) => `${Math.max(0, Math.round(n))}%`
 
-/** 初めて見たウィンドウと、リセットされたウィンドウの基準値を記録する */
-async function rememberBaselines($: EngineInterface, limits: SessionRateLimit[]) {
-  await update($, baselines, prev => {
-    const next = { ...prev }
-    for (const l of limits) {
-      const known = next[l.kind]
-      if (known === undefined) {
-        next[l.kind] = { percentUsed: l.percentUsed, resetsAt: l.resetsAt }
-      } else if (l.resetsAt !== undefined && known.resetsAt !== l.resetsAt) {
-        // ウィンドウが切り替わった: このセッションの分は 0 から数え直す
-        next[l.kind] = { percentUsed: 0, resetsAt: l.resetsAt }
-      }
-    }
-    return next
-  })
+/** 5時間枠は時刻だけ、それ以外は日付と時刻 */
+function fmtReset(kind: string, iso?: string) {
+  if (iso === undefined) return ''
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  const hm = `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`
+  return kind === 'five_hour' ? `${hm}まで` : `${d.getMonth() + 1}/${d.getDate()} ${hm}まで`
+}
+
+function label(kind: string) {
+  return LABELS[kind] ?? kind.replace(/^seven_day_/, '週 ')
 }
 
 async function draw($: EngineInterface, limits?: SessionRateLimit[]) {
-  const current = limits ?? (await $.session.usage()).rateLimits
-  await rememberBaselines($, current)
-  const base = await read($, baselines)
-  const trips = await read($, roundTrips)
-
-  const shown = ORDER.map(kind => current.find(l => l.kind === kind)).filter(
-    (l): l is SessionRateLimit => l !== undefined,
-  )
-
-  const parts: string[] = []
-  if (shown.length > 0) {
-    parts.push(shown.map(l => `${LABELS[l.kind]} ${pct(l.percentUsed)}`).join('・'))
-    parts.push(
-      '今回 ' +
-        shown
-          .map(l => `${LABELS[l.kind]} ${pct(l.percentUsed - (base[l.kind]?.percentUsed ?? l.percentUsed))}`)
-          .join('・'),
-    )
+  const current = (limits ?? (await $.session.usage()).rateLimits).filter(l => !HIDDEN.has(l.kind))
+  if (current.length === 0) {
+    $.ui.status(undefined)
+    return
   }
-  parts.push(`${trips}往復`)
-
+  const rank = (k: string) => (ORDER.includes(k) ? ORDER.indexOf(k) : ORDER.length)
+  const parts = [...current]
+    .sort((a, b) => rank(a.kind) - rank(b.kind))
+    .map(l => {
+      const reset = fmtReset(l.kind, l.resetsAt)
+      return `${label(l.kind)} ${pct(l.percentUsed)}${reset === '' ? '' : `（${reset}）`}`
+    })
   $.ui.status(parts.join(' ｜ '))
 }
 
@@ -68,15 +52,5 @@ export const register: Register = on => {
   on('session.measure', async ($, e, next) => {
     if (e.changed.includes('rateLimits')) await draw($, e.rateLimits)
     return next(e)
-  })
-
-  on('prompt.submit', async ($, e, next) => {
-    const result = await next(e)
-    // スラッシュコマンドと、人が打っていないプロンプトは数えない
-    if (e.command === undefined && e.isMeta === undefined && !('drop' in result)) {
-      await update($, roundTrips, n => n + 1)
-      await draw($)
-    }
-    return result
   })
 }
