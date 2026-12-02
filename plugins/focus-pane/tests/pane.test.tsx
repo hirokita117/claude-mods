@@ -29,8 +29,12 @@ test('本題と次にやることが出る', async ($, on) => {
       ? {
           value: {
             value: {
-              shape: 'focus-1',
-              value: { topic: 'mod を作る', steps: [{ task: '型を確認する', model: 'Haiku', why: '定型' }], updatedAt: 1 },
+              shape: 'focus-2',
+              value: {
+                topic: 'mod を作る',
+                steps: [{ task: '型を確認する', prompt: 'register.tsx を tsc で型チェックしてください', model: 'Haiku', why: '定型' }],
+                updatedAt: 1,
+              },
             },
             version: 1,
           },
@@ -40,15 +44,20 @@ test('本題と次にやることが出る', async ($, on) => {
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect((await ui.find({ type: 'Text', text: /mod を作る/ })) !== undefined).toBe(true)
   expect((await ui.find({ type: 'Text', text: /型を確認する/ })) !== undefined).toBe(true)
+  expect((await ui.find({ type: 'Text', text: /tsc で型チェックしてください/ })) !== undefined).toBe(true)
+  expect((await ui.find({ key: 'copy-0' })) !== undefined).toBe(true)
   await ui.unmount()
 })
 
 test('ToDo を足して、完了にして、片付けられる', async ($, on) => {
-  const kept = new Map<string, unknown>()
-  on('store.get', (_, e) => ({ value: kept.get(e.key) }))
-  on('store.set', (_, e) => {
-    kept.set(e.key, e.value)
-    return { value: { isSet: true } }
+  const files = new Map<string, string>()
+  on('env.get', () => ({ value: '/home/me' }))
+  on('store.get', () => ({ value: undefined }))
+  on('fs.exists', (_, e) => ({ value: files.has(e.path) }))
+  on('fs.read', (_, e) => ({ value: files.get(e.path) ?? '' }))
+  on('fs.write', (_, e) => {
+    files.set(e.path, e.text)
+    return { value: undefined }
   })
   for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
@@ -57,6 +66,8 @@ test('ToDo を足して、完了にして、片付けられる', async ($, on) =
     expect(row !== undefined).toBe(true)
     await ui.press({ key: row!.key! })
     expect((await ui.find({ type: 'Button', text: new RegExp(`☑ 牛乳を買う-${surface}`) })) !== undefined).toBe(true)
+    const saved = JSON.parse(files.get('/home/me/.claude/claude-mods/todos.json') ?? '[]') as { text: string; isDone: boolean }[]
+    expect(saved.find(t => t.text === `牛乳を買う-${surface}`)?.isDone).toBe(true)
     await ui.press({ key: 'todo-clear' })
     expect((await ui.find({ type: 'Button', text: new RegExp(`牛乳を買う-${surface}`) })) === undefined).toBe(true)
     await ui.unmount()

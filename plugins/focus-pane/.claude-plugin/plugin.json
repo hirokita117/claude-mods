@@ -1,6 +1,6 @@
 {
   "name": "focus-pane",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "右パネルに、AI が書く本題・次にやることと、自分で書く ToDo を出す",
   "types": "./types/index.d.ts"
 }

@@ -8,7 +8,7 @@ const TITLE = '本題'
 const STORE_KEY = 'todos'
 
 // 保存する形を変えたら tag を変える。古い値は読み捨てられる。
-const focus = atom({ plugin: 'focus-pane', key: 'focus' } as const, null as Focus | null, { shape: 'focus-1' })
+const focus = atom({ plugin: 'focus-pane', key: 'focus' } as const, null as Focus | null, { shape: 'focus-2' })
 const isThinking = atom({ plugin: 'focus-pane', key: 'isThinking' } as const, false)
 const todos = atom({ plugin: 'focus-pane', key: 'todos' } as const, [] as Todo[], { shape: 'todos-1' })
 const todoDraft = atom({ plugin: 'focus-pane', key: 'todoDraft' } as const, '')
@@ -33,10 +33,11 @@ const FOCUS_SCHEMA = {
         type: 'object',
         properties: {
           task: { type: 'string' },
+          prompt: { type: 'string' },
           model: { type: 'string', enum: ['Haiku', 'Sonnet', 'Opus'] },
           why: { type: 'string' },
         },
-        required: ['task', 'model', 'why'],
+        required: ['task', 'prompt', 'model', 'why'],
         additionalProperties: false,
       },
     },
@@ -46,9 +47,10 @@ const FOCUS_SCHEMA = {
 } as const
 
 const FOCUS_SYSTEM = `あなたは開発セッションの進行役です。会話の抜粋を読み、次の JSON だけを返してください。
-{"topic": string, "steps": [{"task": string, "model": "Haiku"|"Sonnet"|"Opus", "why": string}]}
+{"topic": string, "steps": [{"task": string, "prompt": string, "model": "Haiku"|"Sonnet"|"Opus", "why": string}]}
 - topic: このセッションでユーザーが最初から一貫して達成したいこと（本題）を、日本語40字以内で。脇道の話題に引きずられないこと。
-- steps: 本題を進めるために次にやることを、小さく分けて最大5件。task は日本語30字以内。
+- steps: 本題を進めるために次にやることを、小さく分けて最大5件。task は日本語30字以内の見出し。
+- prompt: その作業を Claude Code に頼むとき、そのまま貼って送れる指示文。日本語120字以内。対象のファイル名や機能名など、会話に出た具体的な名前を入れ、何をすれば終わりかが分かるように書く。「〜してください」で終える。
 - model: その作業に向いていそうなモデル。定型作業・検索・軽い修正は Haiku、ふつうの実装や調査は Sonnet、設計判断・難しいデバッグ・広い影響のある変更は Opus。
 - why: そのモデルを選んだ理由を日本語20字以内で。`
 
@@ -92,7 +94,9 @@ async function refreshFocus($: EngineInterface) {
     const parsed = JSON.parse(json) as { topic?: unknown; steps?: unknown }
     if (typeof parsed.topic !== 'string' || !Array.isArray(parsed.steps)) return
     const steps = (parsed.steps as Step[])
-      .filter(s => typeof s?.task === 'string' && ['Haiku', 'Sonnet', 'Opus'].includes(s.model))
+      .filter(
+        s => typeof s?.task === 'string' && typeof s?.prompt === 'string' && ['Haiku', 'Sonnet', 'Opus'].includes(s.model),
+      )
       .slice(0, 5)
     const at = await $.clock.now()
     await update($, focus, () => ({ topic: parsed.topic as string, steps, updatedAt: at }))
@@ -104,27 +108,53 @@ async function refreshFocus($: EngineInterface) {
   }
 }
 
-// ---- ToDo: モデルは呼ばない。$.store にも書くので、次のセッションにも残る ----
+// ---- ToDo: モデルは呼ばない。~/.claude/claude-mods/todos.json に保存し、セッション間で共有する ----
 
 function isTodoList(v: unknown): v is Todo[] {
-  return Array.isArray(v) && v.every(t => typeof t?.id === 'string' && typeof t?.text === 'string')
+  return (
+    Array.isArray(v) &&
+    v.every(t => typeof t?.id === 'string' && typeof t?.text === 'string' && typeof t?.isDone === 'boolean')
+  )
+}
+
+async function todoPath($: EngineInterface) {
+  const home = await $.env.get('HOME')
+  if (home === undefined || home === '') throw new Error('HOME が分かりません')
+  return `${home}/.claude/claude-mods/todos.json`
+}
+
+/** ファイルを読む。無ければ、0.2.0 が $.store に置いた分を引き継ぐ */
+async function readTodoFile($: EngineInterface): Promise<Todo[] | undefined> {
+  const path = await todoPath($)
+  if (await $.fs.exists(path)) {
+    const parsed: unknown = JSON.parse(await $.fs.read(path))
+    return isTodoList(parsed) ? parsed : undefined
+  }
+  const legacy = await $.store.get(STORE_KEY).catch(() => undefined)
+  return isTodoList(legacy) ? legacy : []
+}
+
+async function writeTodoFile($: EngineInterface, list: Todo[]) {
+  await $.fs.write(await todoPath($), `${JSON.stringify(list, null, 2)}\n`)
 }
 
 async function loadTodos($: EngineInterface) {
   try {
-    const saved = await $.store.get(STORE_KEY)
-    if (isTodoList(saved)) await update($, todos, () => saved)
+    const saved = await readTodoFile($)
+    if (saved !== undefined) await update($, todos, () => saved)
   } catch {
-    // 読めなければ空のまま始める
+    // 読めなければ今の表示のまま
   }
 }
 
+/** ほかのセッションや手での編集を取りこぼさないよう、ファイルを読み直してから変更して書く */
 async function changeTodos($: EngineInterface, fn: (prev: Todo[]) => Todo[]) {
+  await loadTodos($)
   await update($, todos, fn)
   try {
-    await $.store.set(STORE_KEY, await read($, todos))
-  } catch {
-    // 保存できなくても、このセッションの表示は変わっている
+    await writeTodoFile($, await read($, todos))
+  } catch (err) {
+    $.ui.toast(`ToDo を保存できませんでした: ${err instanceof Error ? err.message : String(err)}`)
   }
 }
 
@@ -135,6 +165,11 @@ async function addTodo($: EngineInterface, raw: string) {
   const id = `${at.toString(36)}-${Math.random().toString(36).slice(2, 6)}`
   await changeTodos($, prev => [...prev, { id, text, isDone: false, createdAt: at }])
   await update($, todoDraft, () => '')
+}
+
+async function copyPrompt($: EngineInterface, text: string, surface: RenderInput['surface']) {
+  const r = await $.ui.copy({ text, surface })
+  $.ui.toast(r.isCopied ? 'プロンプトをコピーしました' : 'コピーできませんでした')
 }
 
 export const register: Register = on => {
@@ -148,6 +183,7 @@ export const register: Register = on => {
 
   on('command.run', { command: 'topic' }, async ($, e) => {
     await $.ui.open({ id: PANE, title: TITLE })
+    await loadTodos($)
     if (e.args.trim() === 'refresh') {
       void refreshFocus($)
       return { text: '本題パネルを開き、本題を書き直しています。' }
@@ -211,20 +247,39 @@ export const register: Register = on => {
           <Box flexDirection="column" gap={1}>
             {heading('h-steps', '次にやること')}
             {f.steps.map((s, i) => (
-              <Box key={`step-${i}`} flexDirection="row" gap={1}>
-                <Text color="subtle" tabular>
-                  {String(i + 1).padStart(2, ' ')}.
-                </Text>
-                <Box flexDirection="column" flexShrink={1}>
-                  <Text>{s.task}</Text>
-                  <Text size="footnote" color="subtle">
-                    <Text color={MODEL_COLORS[s.model]} weight="semibold">
-                      {s.model}
+              <Box
+                key={`step-${i}`}
+                flexDirection="column"
+                gap={1}
+                borderStyle="round"
+                borderColor={DA.border}
+                paddingX={2}
+                paddingY={1}
+              >
+                <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap={1}>
+                  <Box flexDirection="row" gap={1} flexShrink={1}>
+                    <Text color="subtle" tabular>
+                      {i + 1}.
                     </Text>
-                    {'  '}
-                    {s.why}
-                  </Text>
+                    <Text weight="semibold">{s.task}</Text>
+                  </Box>
+                  <Button
+                    key={`copy-${i}`}
+                    label="コピー"
+                    variant="secondary"
+                    onPress={press => void copyPrompt($, s.prompt, press.surface)}
+                  />
                 </Box>
+                <Text size="footnote" mono>
+                  {s.prompt}
+                </Text>
+                <Text size="footnote" color="subtle">
+                  <Text color={MODEL_COLORS[s.model]} weight="semibold">
+                    {s.model}
+                  </Text>
+                  {'  '}
+                  {s.why}
+                </Text>
               </Box>
             ))}
           </Box>

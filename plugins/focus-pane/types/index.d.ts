@@ -1,5 +1,5 @@
-/** 次にやることの1件と、向いていそうなモデル */
-export type Step = { task: string; model: 'Haiku' | 'Sonnet' | 'Opus'; why: string }
+/** 次にやることの1件: 見出し、Claude Code に貼れる指示文、向いていそうなモデル */
+export type Step = { task: string; prompt: string; model: 'Haiku' | 'Sonnet' | 'Opus'; why: string }
 
 /** AI が会話から書き起こした、今のセッションの見取り図 */
 export type Focus = { topic: string; steps: Step[]; updatedAt: number }
