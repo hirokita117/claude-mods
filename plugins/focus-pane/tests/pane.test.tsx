@@ -9,61 +9,118 @@ const PANE = {
     isFocused: false,
     bodyColumns: 40,
     placement: 'dock',
-    scroll: { offset: 0, bodyRows: 40 },
+    scroll: { offset: 0, bodyRows: 60 },
     view: {},
   },
 } as const
 
+const has = async (ui: { find: (q: { type: 'Text'; text: RegExp }) => Promise<unknown> }, words: RegExp) =>
+  (await ui.find({ type: 'Text', text: words })) !== undefined
+
 test('空のパネルが、どの画面でも描ける', async $ => {
   for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
-    expect((await ui.find({ type: 'Text', text: /Claude が最初に返事をすると/ })) !== undefined).toBe(true)
-    expect((await ui.find({ key: 'todo-input' })) !== undefined).toBe(true)
+    expect(await has(ui, /Claude が最初に返事をすると/)).toBe(true)
+    expect(await has(ui, /「書く」を押すと/)).toBe(true)
+    expect(await has(ui, /「出す」を押すと/)).toBe(true)
+    for (const key of ['history-run', 'prompts-run', 'todo-input']) expect((await ui.find({ key })) !== undefined).toBe(true)
     await ui.unmount()
   }
 })
 
-const FOCUS = {
-  topic: 'mod を作る',
-  summary: '使用量表示を簡単にし、ToDo を足した。いまは右パネルの項目を整理している。',
-  history: [
-    { label: 'usage-line を簡単にした', kind: 'done' },
-    { label: 'ToDo は JSON ファイルに保存する', kind: 'decision' },
-    { label: '右パネルの項目を分けている', kind: 'now' },
-  ],
-  actions: [{ action: 'GitHub に Issue を立てる', why: '残った課題を忘れないため' }],
-  prompts: [{ task: '型を確認する', prompt: 'register.tsx を tsc で型チェックしてください', model: 'Haiku', why: '定型' }],
-  updatedAt: 1,
-}
+const seeded = (values: Record<string, { shape: string; value: unknown }>) => (_: unknown, e: { key: string }, next: (e: never) => unknown) =>
+  e.key in values ? { value: { value: values[e.key], version: 1 } } : next(e as never)
 
-test('これまでの流れ・次にやること・次のやり取り候補が出る', async ($, on) => {
-  on('state.get', (_, e, next) =>
-    e.key === 'focus' ? { value: { value: { shape: 'focus-3', value: FOCUS }, version: 1 } } : next(e),
+test('本題・次にやること・流れ・候補が出る', async ($, on) => {
+  on(
+    'state.get',
+    seeded({
+      focus: {
+        shape: 'focus-4',
+        value: { topic: 'mod を作る', actions: [{ action: 'GitHub に Issue を立てる', why: '残りを忘れないため' }], updatedAt: 1 },
+      },
+      history: {
+        shape: 'history-1',
+        value: {
+          paragraphs: ['最初に usage-line を簡単にした。', '次に ToDo をファイルに保存するようにした。'],
+          milestones: [
+            { label: 'usage-line を簡単にした', detail: '往復数を消した', kind: 'done' },
+            { label: '右パネルを分けている', detail: 'ボタンで書く形に', kind: 'now' },
+          ],
+          updatedAt: 1,
+        },
+      },
+      prompts: {
+        shape: 'prompts-1',
+        value: { items: [{ task: '型を確認する', prompt: 'tsc で型チェックしてください', model: 'Haiku', why: '定型' }], updatedAt: 1 },
+      },
+    }) as never,
   )
   for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
-    for (const words of [/mod を作る/, /ToDo を足した/, /GitHub に Issue を立てる/, /型を確認する/, /tsc で型チェックしてください/]) {
-      expect((await ui.find({ type: 'Text', text: words })) !== undefined).toBe(true)
+    for (const words of [/mod を作る/, /GitHub に Issue を立てる/, /usage-line を簡単にした。/, /ToDo をファイルに保存/, /右パネルを分けている/, /tsc で型チェック/]) {
+      expect(await has(ui, words)).toBe(true)
     }
     expect((await ui.find({ key: 'copy-0' })) !== undefined).toBe(true)
-    if (surface === 'desktop') {
-      const svg = await ui.find({ type: 'Svg' })
-      expect(svg !== undefined).toBe(true)
-      expect(String(svg?.props.alt)).toBe('済: usage-line を簡単にした → 決定: ToDo は JSON ファイルに保存する → いま: 右パネルの項目を分けている')
-    } else {
-      expect((await ui.find({ type: 'Text', text: /右パネルの項目を分けている/ })) !== undefined).toBe(true)
-    }
+    expect((await ui.find({ type: 'Link' })) === undefined).toBe(true)
     await ui.unmount()
   }
 })
 
-test('3件を超えて返ってきても、3件までしか出さない', async ($, on) => {
-  const many = { ...FOCUS, prompts: [0, 1, 2, 3, 4].map(i => ({ ...FOCUS.prompts[0]!, task: `候補${i}` })) }
-  on('state.get', (_, e, next) =>
-    e.key === 'focus' ? { value: { value: { shape: 'focus-3', value: many }, version: 1 } } : next(e),
-  )
+test('「書く」で流れを書き、アーティファクトのリンクを載せる', async ($, on) => {
+  const written = new Map<string, string>()
+  const published: Record<string, unknown>[] = []
+  on('session.messages', () => ({ value: [{ role: 'user', text: 'mod を直して' }, { role: 'assistant', text: '直しました' }] }))
+  on('model.complete', () => ({
+    value: {
+      isAnswered: true,
+      text: JSON.stringify({
+        paragraphs: ['mod を直した。'],
+        milestones: [{ label: 'mod を直した', detail: '<b>太字</b>は消える', kind: 'now' }],
+      }),
+    },
+  }))
+  on('tool.list', () => ({ value: [{ name: 'Artifact' }] }))
+  on('session.info', () => ({ value: { scratchpadDir: '/scratch' } }))
+  on('fs.write', (_, e) => {
+    written.set(e.path, e.text)
+    return { value: undefined }
+  })
+  on('tool.call', (_, e) => {
+    published.push(e as unknown as Record<string, unknown>)
+    return { result: 'Published https://claude.ai/code/artifact/abc-123 (private)' }
+  })
+
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'history-run' })
+  const link = await ui.find({ type: 'Link' })
+  expect(link?.props.href).toBe('https://claude.ai/code/artifact/abc-123')
+  expect(await has(ui, /mod を直した。/)).toBe(true)
+  const html = written.get('/scratch/focus-pane/flow.html') ?? ''
+  expect(html.includes('<title>これまでの流れ</title>')).toBe(true)
+  expect(html.includes('&lt;b&gt;太字&lt;/b&gt;')).toBe(true)
+  expect(published[0]?.icon).toBe('map')
+
+  // 2回目は同じリンクに描き直す
+  await ui.press({ key: 'history-run' })
+  expect(published[1]?.url).toBe('https://claude.ai/code/artifact/abc-123')
+  await ui.unmount()
+})
+
+test('「出す」で候補を3件まで出す', async ($, on) => {
+  on('session.messages', () => ({ value: [{ role: 'user', text: 'mod を直して' }] }))
+  on('model.complete', () => ({
+    value: {
+      isAnswered: true,
+      text: JSON.stringify({
+        prompts: [0, 1, 2, 3, 4].map(i => ({ task: `候補${i}`, prompt: `候補${i}をしてください`, model: 'Sonnet', why: 'ふつう' })),
+      }),
+    },
+  }))
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.press({ key: 'prompts-run' })
   expect((await ui.find({ key: 'copy-2' })) !== undefined).toBe(true)
+  expect((await ui.find({ key: 'copy-3' })) === undefined).toBe(true)
   await ui.unmount()
 })
 
