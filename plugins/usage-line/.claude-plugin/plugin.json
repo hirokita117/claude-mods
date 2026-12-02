@@ -1,0 +1,6 @@
+{
+  "name": "usage-line",
+  "version": "0.1.0",
+  "description": "入力欄の下に、5時間・週の使用率と、このセッションで使った分、往復数を1行で出す",
+  "types": "./types/index.d.ts"
+}

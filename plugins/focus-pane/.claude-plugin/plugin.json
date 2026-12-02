@@ -1,0 +1,6 @@
+{
+  "name": "focus-pane",
+  "version": "0.1.0",
+  "description": "右パネルに、AI が書く本題・次にやること・担当モデルの目安と、使用量ゲージ、タイマーを出す",
+  "types": "./types/index.d.ts"
+}

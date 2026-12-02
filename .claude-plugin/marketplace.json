@@ -1,0 +1,16 @@
+{
+  "name": "claude-mods",
+  "owner": { "name": "hirokita117" },
+  "plugins": [
+    {
+      "name": "usage-line",
+      "source": "./plugins/usage-line",
+      "description": "入力欄の下に、5時間・週の使用率と、このセッションで使った分、往復数を1行で出す"
+    },
+    {
+      "name": "focus-pane",
+      "source": "./plugins/focus-pane",
+      "description": "右パネルに、AI が書く本題・次にやること・担当モデルの目安と、使用量ゲージ、タイマーを出す"
+    }
+  ]
+}
