@@ -420,7 +420,6 @@ export const register: Register = on => {
     const result = await next(e)
     await $.command.register({ name: 'topic', description: '本題パネルを開く（引数 refresh で本題を書き直す）' })
     await loadTodos($)
-    void $.ui.open({ id: PANE, title: TITLE })
     return result
   })
 

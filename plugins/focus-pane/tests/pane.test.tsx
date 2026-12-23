@@ -167,3 +167,20 @@ test('ToDo を足して、完了にして、片付けられる', async ($, on) =
     await ui.unmount()
   }
 })
+
+test('セッション開始では開かず、/topic で開く', async ($, on) => {
+  const opened: string[] = []
+  on('ui.open', (_, e) => {
+    opened.push(e.id)
+    return { value: { isPlaced: true } }
+  })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('command.register', () => ({ value: undefined }))
+  on('env.get', () => ({ value: '/home/me' }))
+  on('store.get', () => ({ value: undefined }))
+  on('fs.exists', () => ({ value: false }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  expect(opened.length).toBe(0)
+  await $.command.run({ command: 'topic', args: '' })
+  expect(opened).toEqual(['focus'])
+})
